@@ -1,7 +1,7 @@
 name: VideoEditor
 options:
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
 targets:
   VideoEditor:
     type: application

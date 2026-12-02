@@ -21,6 +21,10 @@ struct ImportedMovie: Transferable {
 struct EditorView: View {
     @State private var picks: [PhotosPickerItem] = []
     @State private var project = EditingProject()
+    @State private var library: ProjectLibrary?
+    @State private var projectName = ""
+    @State private var showProjects = false
+    @State private var confirmDelete = false
     @State private var undo: [EditingProject] = []
     @State private var redo: [EditingProject] = []
     @State private var selected: UUID?
@@ -33,9 +37,10 @@ struct EditorView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
+                Button(library?.entries.first(where: { $0.id == library?.active })?.name ?? "Projects") { showProjects = true }
                 VideoPlayer(player: player).frame(height: 220)
                 HStack {
-                    PhotosPicker("Add videos", selection: $picks, maxSelectionCount: 20, matching: .videos)
+                    PhotosPicker("Add media", selection: $picks, maxSelectionCount: 20, matching: .any(of: [.videos, .images]))
                     Spacer()
                     Button("Preview") { Task { await preview() } }.disabled(project.clips.isEmpty)
                     Button("Export") { Task { await export() } }.buttonStyle(.borderedProminent).disabled(project.clips.isEmpty)
@@ -73,6 +78,15 @@ struct EditorView: View {
                             }.buttonStyle(.bordered)
                             Text("Zoom / crop")
                             Slider(value: Binding(get: { c.zoom ?? 1 }, set: { v in editClip(c.id) { $0.zoom = v } }), in: 1...3)
+                            Text("Crop position")
+                            Slider(value: Binding(get: { c.panX ?? 0 }, set: { v in editClip(c.id) { $0.panX = v } }), in: -1...1)
+                            Slider(value: Binding(get: { c.panY ?? 0 }, set: { v in editClip(c.id) { $0.panY = v } }), in: -1...1)
+                            if c.still == true {
+                                Text("Still duration: \(c.length, specifier: "%.1f")s")
+                                Slider(value: Binding(get: { c.length }, set: { v in editClip(c.id) { $0.speed = ($0.end - $0.start) / v } }), in: 0.5...15)
+                            } else {
+                                Button("Freeze selected frame") { Task { await freeze(c) } }
+                            }
                             Text("Split at \(c.start + (c.end - c.start) * splitFraction, specifier: "%.2f")s")
                             Slider(value: $splitFraction, in: 0...1)
                             HStack {
@@ -97,7 +111,28 @@ struct EditorView: View {
                     Text(status).font(.caption)
                 }
             }.padding().disabled(busy || !ready).navigationTitle("Video Editor")
-                .task { if !ready { do { project = try ProjectDisk.load(); ready = true; status = "Project restored"; try ProjectDisk.clean(keeping: project.clips) } catch { status = error.localizedDescription; ready = true } } }
+                .task { if !ready { do { let loaded = try ProjectDisk.library(); library = loaded; project = loaded.entries.first(where: { $0.id == loaded.active })?.project ?? EditingProject(); ready = true; status = "Project restored"; try ProjectDisk.clean(keeping: loaded.entries.flatMap { $0.project.clips }) } catch { status = "Project recovery failed: " + error.localizedDescription } } }
+                .sheet(isPresented: $showProjects) {
+                    NavigationStack {
+                        List {
+                            Section("Saved projects") {
+                                ForEach(library?.entries ?? []) { entry in
+                                    Button(entry.name) { switchProject(entry.id); showProjects = false }
+                                }
+                            }
+                            Section("Manage") {
+                                TextField("Project name", text: $projectName)
+                                Button("New project") { newProject(); showProjects = false }.disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                Button("Rename current") { renameProject() }.disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                Button("Delete current", role: .destructive) { confirmDelete = true }.disabled((library?.entries.count ?? 0) < 2)
+                            }
+                        }.navigationTitle("Projects")
+                        .toolbar { Button("Done") { showProjects = false } }
+                        .confirmationDialog("Delete current project?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                            Button("Delete project", role: .destructive) { deleteProject(); showProjects = false }
+                        }
+                    }
+                }
                 .onChange(of: picks) { _, items in if !items.isEmpty { Task { await importMovies(items) } } }
         }
     }
@@ -105,8 +140,11 @@ struct EditorView: View {
         player.pause()
         player.replaceCurrentItem(with: nil)
         do {
-            try ProjectDisk.save(project)
-            try ProjectDisk.clean(keeping: project.clips + undo.flatMap(\.clips) + redo.flatMap(\.clips))
+            guard var next = library, let i = next.entries.firstIndex(where: { $0.id == next.active }) else { throw EditorError.invalidMedia }
+            next.entries[i].project = project
+            try ProjectDisk.saveLibrary(next)
+            library = next
+            try ProjectDisk.clean(keeping: next.entries.flatMap { $0.project.clips } + undo.flatMap(\.clips) + redo.flatMap(\.clips))
             status = "Saved • Preview to play"
         } catch { status = error.localizedDescription }
     }
@@ -149,6 +187,11 @@ struct EditorView: View {
         var failures = 0
         for item in items {
             do {
+                if !item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                    guard let data = try await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else { throw EditorError.invalidMedia }
+                    imported.append(try await StillMovie.make(image))
+                    continue
+                }
                 guard let movie = try await item.loadTransferable(type: ImportedMovie.self) else { throw EditorError.invalidMedia }
                 do {
                     let duration = try await AVURLAsset(url: movie.url).load(.duration).seconds
@@ -159,6 +202,56 @@ struct EditorView: View {
         }
         if !imported.isEmpty { change { $0.clips.append(contentsOf: imported) }; selected = imported.first?.id }
         if failures > 0 { status = "\(failures) imports failed" }
+    }
+    @MainActor private func freeze(_ clip: Clip) async {
+        busy = true; defer { busy = false }
+        do {
+            let asset = AVURLAsset(url: try ProjectDisk.folder().appendingPathComponent(clip.file))
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 1920, height: 1920)
+            let time = min(clip.end - 0.04, clip.start + (clip.end - clip.start) * splitFraction)
+            let image = try await generator.image(at: CMTime(seconds: max(clip.start, time), preferredTimescale: 600))
+            var still = try await StillMovie.make(UIImage(cgImage: image.image))
+            still.rotation = clip.rotation; still.flipped = clip.flipped; still.zoom = clip.zoom; still.panX = clip.panX; still.panY = clip.panY
+            change { p in if let i = p.clips.firstIndex(where: { $0.id == clip.id }) { p.clips.insert(still, at: i + 1) } }
+            selected = still.id
+        } catch { status = error.localizedDescription }
+    }
+    @MainActor private func switchProject(_ id: UUID) {
+        guard var next = library, let entry = next.entries.first(where: { $0.id == id }) else { return }
+        next.active = id
+        adopt(next, entry.project)
+    }
+    @MainActor private func newProject() {
+        guard var next = library else { return }
+        let entry = NamedProject(name: projectName.trimmingCharacters(in: .whitespacesAndNewlines), project: EditingProject())
+        next.entries.append(entry); next.active = entry.id
+        adopt(next, entry.project)
+    }
+    @MainActor private func renameProject() {
+        guard var next = library, let i = next.entries.firstIndex(where: { $0.id == next.active }) else { return }
+        next.entries[i].name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        do { try ProjectDisk.saveLibrary(next); library = next; projectName = "" }
+        catch { status = error.localizedDescription }
+    }
+    @MainActor private func deleteProject() {
+        guard var next = library, next.entries.count > 1 else { return }
+        let old = next.active
+        next.entries.removeAll { $0.id == old }
+        guard let entry = next.entries.first else { return }
+        next.active = entry.id
+        adopt(next, entry.project)
+    }
+    @MainActor private func adopt(_ next: ProjectLibrary, _ value: EditingProject) {
+        do {
+            try ProjectDisk.saveLibrary(next)
+            player.pause(); player.replaceCurrentItem(with: nil)
+            library = next; project = value
+            undo = []; redo = []; selected = nil; projectName = ""
+            try ProjectDisk.clean(keeping: next.entries.flatMap { $0.project.clips })
+            status = "Project opened"
+        } catch { status = error.localizedDescription }
     }
     @MainActor private func preview() async {
         busy = true; defer { busy = false }

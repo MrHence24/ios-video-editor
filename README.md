@@ -1,2 +1,2 @@
 # iOS Video Editor
-Milestone 0.1 passed 12 user-reported device checks. Milestone 0.1.1 adds portrait canvas, rotation, horizontal flip, centered zoom, selected-time splitting and bounded thumbnail dimensions. Build/device validation pending. Photo import, freeze frames, arbitrary crop and multiple projects remain pending.
+0.1 and 0.1.1 passed 22 user-reported device checks. 0.1.2 adds photo import, adjustable still duration, freeze frame insertion after selected clip, crop pan and a local project library with legacy migration. Build and device tests pending. Still images are encoded as one-second H.264 assets and retimed; crop uses zoom and bounded pan, not arbitrary rectangle handles. No paid dependencies.

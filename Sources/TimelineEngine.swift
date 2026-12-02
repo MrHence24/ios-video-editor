@@ -39,7 +39,7 @@ enum TimelineEngine {
             let scale = min(canvas.width / bounds.width, canvas.height / bounds.height) * CGFloat(clip.zoom ?? 1)
             let fitted = transform.concatenating(CGAffineTransform(translationX: -bounds.minX, y: -bounds.minY))
                 .concatenating(CGAffineTransform(scaleX: scale, y: scale))
-                .concatenating(CGAffineTransform(translationX: (canvas.width - bounds.width * scale) / 2, y: (canvas.height - bounds.height * scale) / 2))
+                .concatenating(CGAffineTransform(translationX: (canvas.width - bounds.width * scale) / 2 + CGFloat(clip.panX ?? 0) * max(0, bounds.width * scale - canvas.width) / 2, y: (canvas.height - bounds.height * scale) / 2 + CGFloat(clip.panY ?? 0) * max(0, bounds.height * scale - canvas.height) / 2))
             let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
             layer.setTransform(fitted, at: cursor)
             let instruction = AVMutableVideoCompositionInstruction()

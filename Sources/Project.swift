@@ -12,13 +12,38 @@ struct Clip: Codable, Identifiable, Equatable {
     var rotation: Int? = nil
     var flipped: Bool? = nil
     var zoom: Double? = nil
+    var panX: Double? = nil
+    var panY: Double? = nil
+    var still: Bool? = nil
     var length: Double { (end - start) / speed }
 }
 struct EditingProject: Codable, Equatable {
     var clips: [Clip] = []
     var portrait: Bool? = nil
 }
+struct NamedProject: Codable, Identifiable {
+    var id = UUID()
+    var name: String
+    var project: EditingProject
+}
+struct ProjectLibrary: Codable {
+    var entries: [NamedProject]
+    var active: UUID
+}
 enum ProjectDisk {
+    static func library() throws -> ProjectLibrary {
+        let url = try folder().appendingPathComponent("library.json")
+        if FileManager.default.fileExists(atPath: url.path) {
+            return try JSONDecoder().decode(ProjectLibrary.self, from: Data(contentsOf: url))
+        }
+        let entry = NamedProject(name: "My Project", project: try load())
+        let result = ProjectLibrary(entries: [entry], active: entry.id)
+        try saveLibrary(result)
+        return result
+    }
+    static func saveLibrary(_ library: ProjectLibrary) throws {
+        try JSONEncoder().encode(library).write(to: folder().appendingPathComponent("library.json"), options: .atomic)
+    }
     static func folder() throws -> URL {
         let url = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("EditorProject", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

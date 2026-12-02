@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PhotosUI
 import AVKit
 import CoreTransferable
@@ -23,6 +24,7 @@ struct EditorView: View {
     @State private var undo: [EditingProject] = []
     @State private var redo: [EditingProject] = []
     @State private var selected: UUID?
+    @State private var splitFraction = 0.5
     @State private var player = AVPlayer()
     @State private var busy = false
     @State private var ready = false
@@ -38,11 +40,15 @@ struct EditorView: View {
                     Button("Preview") { Task { await preview() } }.disabled(project.clips.isEmpty)
                     Button("Export") { Task { await export() } }.buttonStyle(.borderedProminent).disabled(project.clips.isEmpty)
                 }
+                Picker("Format", selection: Binding(get: { project.portrait ?? false }, set: { value in change { $0.portrait = value } })) {
+                    Text("16:9").tag(false)
+                    Text("9:16").tag(true)
+                }.pickerStyle(.segmented)
                 ScrollView(.horizontal) {
                     HStack {
                         ForEach(Array(project.clips.enumerated()), id: \.element.id) { i, clip in
-                            Button { selected = clip.id } label: {
-                                VStack { Image(systemName: "film"); Text("Clip \(i + 1)"); Text(String(format: "%.1fs", clip.length)).font(.caption) }
+                            Button { selected = clip.id; splitFraction = 0.5 } label: {
+                                VStack { ClipThumbnail(clip: clip).frame(height: 28); Text("Clip \(i + 1)"); Text(String(format: "%.1fs", clip.length)).font(.caption) }
                                     .frame(width: max(75, min(160, clip.length * 12)), height: 64)
                                     .background(selected == clip.id ? Color.accentColor.opacity(0.35) : Color.secondary.opacity(0.15))
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -62,7 +68,15 @@ struct EditorView: View {
                             }.pickerStyle(.segmented)
                             Toggle("Mute clip", isOn: Binding(get: { c.muted }, set: { v in editClip(c.id) { $0.muted = v } }))
                             HStack {
-                                Button("Split midpoint") { split(c.id) }
+                                Button("Rotate 90°") { editClip(c.id) { $0.rotation = (($0.rotation ?? 0) + 1) % 4 } }
+                                Button("Flip") { editClip(c.id) { $0.flipped = !($0.flipped ?? false) } }
+                            }.buttonStyle(.bordered)
+                            Text("Zoom / crop")
+                            Slider(value: Binding(get: { c.zoom ?? 1 }, set: { v in editClip(c.id) { $0.zoom = v } }), in: 1...3)
+                            Text("Split at \(c.start + (c.end - c.start) * splitFraction, specifier: "%.2f")s")
+                            Slider(value: $splitFraction, in: 0...1)
+                            HStack {
+                                Button("Split") { split(c.id) }
                                 Button("Duplicate") { duplicate(c.id) }
                                 Button("Delete", role: .destructive) { change { $0.clips.removeAll { $0.id == c.id } }; selected = nil }
                             }.buttonStyle(.bordered)
@@ -114,7 +128,8 @@ struct EditorView: View {
             guard let i = p.clips.firstIndex(where: { $0.id == id }), p.clips[i].end - p.clips[i].start >= 0.1 else { return }
             var right = p.clips[i]
             right.id = UUID()
-            let midpoint = (right.start + right.end) / 2
+            let midpoint = right.start + (right.end - right.start) * splitFraction
+            guard midpoint - right.start >= 0.05, right.end - midpoint >= 0.05 else { return }
             right.start = midpoint
             p.clips[i].end = midpoint
             p.clips.insert(right, at: i + 1)
@@ -148,7 +163,7 @@ struct EditorView: View {
     @MainActor private func preview() async {
         busy = true; defer { busy = false }
         do {
-            let result = try await TimelineEngine.build(project.clips)
+            let result = try await TimelineEngine.build(project.clips, portrait: project.portrait ?? false)
             let item = AVPlayerItem(asset: result.composition)
             item.videoComposition = result.video
             player.replaceCurrentItem(with: item)
@@ -159,7 +174,27 @@ struct EditorView: View {
     @MainActor private func export() async {
         busy = true; defer { busy = false }
         player.pause()
-        do { try await TimelineEngine.export(project.clips); status = "Saved to Photos" }
+        do { try await TimelineEngine.export(project.clips, portrait: project.portrait ?? false); status = "Saved to Photos" }
         catch { status = error.localizedDescription }
+    }
+}
+
+struct ClipThumbnail: View {
+    let clip: Clip
+    @State private var thumbnail: UIImage?
+    var body: some View {
+        Group {
+            if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFit() }
+            else { Image(systemName: "film") }
+        }.task(id: "\(clip.file)-\(clip.start)") {
+            thumbnail = nil
+            guard let folder = try? ProjectDisk.folder() else { return }
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: folder.appendingPathComponent(clip.file)))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 160, height: 90)
+            if let image = try? await generator.image(at: CMTime(seconds: clip.start, preferredTimescale: 600)), !Task.isCancelled {
+                thumbnail = UIImage(cgImage: image.image)
+            }
+        }
     }
 }

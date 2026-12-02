@@ -1,2 +1,2 @@
 # iOS Video Editor
-Milestone 0.1 experimental multi-clip editor. See INSTALL.md. Build and device validation pending. Single saved project, landscape canvas, midpoint split, drag reorder list, persistent imported media, undo/redo per session. Photo import and advanced editing pending.
+Milestone 0.1 passed 12 user-reported device checks. Milestone 0.1.1 adds portrait canvas, rotation, horizontal flip, centered zoom, selected-time splitting and bounded thumbnail dimensions. Build/device validation pending. Photo import, freeze frames, arbitrary crop and multiple projects remain pending.

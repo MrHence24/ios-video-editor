@@ -9,10 +9,14 @@ struct Clip: Codable, Identifiable, Equatable {
     var end: Double
     var speed: Double = 1
     var muted: Bool = false
+    var rotation: Int? = nil
+    var flipped: Bool? = nil
+    var zoom: Double? = nil
     var length: Double { (end - start) / speed }
 }
 struct EditingProject: Codable, Equatable {
     var clips: [Clip] = []
+    var portrait: Bool? = nil
 }
 enum ProjectDisk {
     static func folder() throws -> URL {

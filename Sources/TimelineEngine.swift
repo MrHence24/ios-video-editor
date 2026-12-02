@@ -7,11 +7,11 @@ struct TimelineResult {
     let video: AVMutableVideoComposition
 }
 enum TimelineEngine {
-    static func build(_ clips: [Clip]) async throws -> TimelineResult {
+    static func build(_ clips: [Clip], portrait: Bool = false) async throws -> TimelineResult {
         let composition = AVMutableComposition()
         guard let videoTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let audioTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw EditorError.exportFailed }
-        let canvas = CGSize(width: 1920, height: 1080)
+        let canvas = portrait ? CGSize(width: 1080, height: 1920) : CGSize(width: 1920, height: 1080)
         var cursor = CMTime.zero
         var instructions: [AVVideoCompositionInstructionProtocol] = []
         for clip in clips {
@@ -32,9 +32,11 @@ enum TimelineEngine {
                 }
             }
             let size = try await source.load(.naturalSize)
-            let transform = try await source.load(.preferredTransform)
+            var transform = try await source.load(.preferredTransform)
+            transform = transform.concatenating(CGAffineTransform(rotationAngle: CGFloat(clip.rotation ?? 0) * .pi / 2))
+            if clip.flipped == true { transform = transform.concatenating(CGAffineTransform(scaleX: -1, y: 1)) }
             let bounds = CGRect(origin: .zero, size: size).applying(transform).standardized
-            let scale = min(canvas.width / bounds.width, canvas.height / bounds.height)
+            let scale = min(canvas.width / bounds.width, canvas.height / bounds.height) * CGFloat(clip.zoom ?? 1)
             let fitted = transform.concatenating(CGAffineTransform(translationX: -bounds.minX, y: -bounds.minY))
                 .concatenating(CGAffineTransform(scaleX: scale, y: scale))
                 .concatenating(CGAffineTransform(translationX: (canvas.width - bounds.width * scale) / 2, y: (canvas.height - bounds.height * scale) / 2))
@@ -52,11 +54,11 @@ enum TimelineEngine {
         video.instructions = instructions
         return TimelineResult(composition: composition, video: video)
     }
-    static func export(_ clips: [Clip]) async throws {
-        let result = try await build(clips)
+    static func export(_ clips: [Clip], portrait: Bool = false) async throws {
+        let result = try await build(clips, portrait: portrait)
         let authorization = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard authorization == .authorized || authorization == .limited else { throw EditorError.permissionDenied }
-        guard let session = AVAssetExportSession(asset: result.composition, presetName: AVAssetExportPreset1920x1080) else { throw EditorError.exportFailed }
+        guard let session = AVAssetExportSession(asset: result.composition, presetName: AVAssetExportPresetHighestQuality) else { throw EditorError.exportFailed }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: url) }
         session.videoComposition = result.video

@@ -87,7 +87,7 @@ enum TimelineEngine {
         }
         return p
     }
-    static func export(_ clips: [Clip], portrait: Bool = false) async throws {
+    static func export(_ clips: [Clip], portrait: Bool = false, layers: [AudioLayer] = []) async throws {
         let result = try await build(clips, portrait: portrait, layers: layers)
         let authorization = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard authorization == .authorized || authorization == .limited else { throw EditorError.permissionDenied }
@@ -97,9 +97,9 @@ enum TimelineEngine {
         session.videoComposition = result.video
         session.audioMix = result.audio
         session.outputURL = url
-        session.outputFileType = .mp4
+        session.outputFileType = AVFileType.mp4
         await session.export()
-        guard session.status == .completed else { throw session.error ?? EditorError.exportFailed }
+        guard session.status == AVAssetExportSession.Status.completed else { throw session.error ?? EditorError.exportFailed }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
         }

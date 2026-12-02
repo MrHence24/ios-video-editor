@@ -19,6 +19,10 @@ struct ImportedMovie: Transferable {
     var body: some Scene { WindowGroup { EditorView() } }
 }
 struct EditorView: View {
+    @State private var showAudio = false
+    @State private var audioPicker = false
+    @State private var recorder: AVAudioRecorder?
+    @State private var recordingURL: URL?
     @State private var picks: [PhotosPickerItem] = []
     @State private var project = EditingProject()
     @State private var library: ProjectLibrary?
@@ -45,6 +49,7 @@ struct EditorView: View {
                     Button("Preview") { Task { await preview() } }.disabled(project.clips.isEmpty)
                     Button("Export") { Task { await export() } }.buttonStyle(.borderedProminent).disabled(project.clips.isEmpty)
                 }
+                Button("Audio tracks") { showAudio = true }
                 Picker("Format", selection: Binding(get: { project.portrait ?? false }, set: { value in change { $0.portrait = value } })) {
                     Text("16:9").tag(false)
                     Text("9:16").tag(true)
@@ -72,6 +77,14 @@ struct EditorView: View {
                                 ForEach([0.5, 1.0, 1.5, 2.0], id: \.self) { Text("\($0, specifier: "%.1f")×").tag($0) }
                             }.pickerStyle(.segmented)
                             Toggle("Mute clip", isOn: Binding(get: { c.muted }, set: { v in editClip(c.id) { $0.muted = v } }))
+                            if c.still != true {
+                                Text("Clip volume")
+                                Slider(value: Binding(get: { c.volume ?? 1 }, set: { v in editClip(c.id) { $0.volume = v } }), in: 0...1)
+                                Text("Clip fade in / out")
+                                Slider(value: Binding(get: { c.fadeIn ?? 0 }, set: { v in editClip(c.id) { $0.fadeIn = v } }), in: 0...5)
+                                Slider(value: Binding(get: { c.fadeOut ?? 0 }, set: { v in editClip(c.id) { $0.fadeOut = v } }), in: 0...5)
+                                Button("Extract clip audio") { Task { await extractAudio(c) } }
+                            }
                             HStack {
                                 Button("Rotate 90°") { editClip(c.id) { $0.rotation = (($0.rotation ?? 0) + 1) % 4 } }
                                 Button("Flip") { editClip(c.id) { $0.flipped = !($0.flipped ?? false) } }
@@ -111,7 +124,40 @@ struct EditorView: View {
                     Text(status).font(.caption)
                 }
             }.padding().disabled(busy || !ready).navigationTitle("Video Editor")
-                .task { if !ready { do { let loaded = try ProjectDisk.library(); library = loaded; project = loaded.entries.first(where: { $0.id == loaded.active })?.project ?? EditingProject(); ready = true; status = "Project restored"; try ProjectDisk.clean(keeping: loaded.entries.flatMap { $0.project.clips }) } catch { status = "Project recovery failed: " + error.localizedDescription } } }
+                .task { if !ready { do { let loaded = try ProjectDisk.library(); library = loaded; project = loaded.entries.first(where: { $0.id == loaded.active })?.project ?? EditingProject(); ready = true; status = "Project restored"; try ProjectDisk.clean(keeping: loaded.entries.flatMap { $0.project.mediaNames }) } catch { status = "Project recovery failed: " + error.localizedDescription } } }
+                .sheet(isPresented: $showAudio) {
+                    NavigationStack {
+                        List {
+                            Section("Add audio") {
+                                Button("Import music or audio") { audioPicker = true }.disabled(recorder != nil || busy)
+                                Button(recorder == nil ? "Record voiceover" : "Stop and save voiceover") { Task { await toggleRecording() } }.disabled(busy)
+                                Text(status).font(.caption)
+                            }
+                            ForEach(project.audio ?? []) { layer in
+                                Section(layer.name) {
+                                    Text("Start: \(layer.offset, specifier: "%.1f")s")
+                                    Slider(value: Binding(get: { layer.offset }, set: { v in editAudio(layer.id) { $0.offset = v } }), in: 0...max(0.1, project.clips.reduce(0) { $0 + $1.length }))
+                                    Text("Volume: \(Int(layer.volume * 100))%")
+                                    Slider(value: Binding(get: { layer.volume }, set: { v in editAudio(layer.id) { $0.volume = v } }), in: 0...1)
+                                    Toggle("Mute", isOn: Binding(get: { layer.muted }, set: { v in editAudio(layer.id) { $0.muted = v } }))
+                                    Text("Fade in: \(layer.fadeIn, specifier: "%.1f")s")
+                                    Slider(value: Binding(get: { layer.fadeIn }, set: { v in editAudio(layer.id) { $0.fadeIn = v } }), in: 0...5)
+                                    Text("Fade out: \(layer.fadeOut, specifier: "%.1f")s")
+                                    Slider(value: Binding(get: { layer.fadeOut }, set: { v in editAudio(layer.id) { $0.fadeOut = v } }), in: 0...5)
+                                    Button("Remove audio", role: .destructive) { change { $0.audio?.removeAll { $0.id == layer.id } } }.disabled(recorder != nil || busy)
+                                }.disabled(recorder != nil || busy)
+                            }
+                        }.navigationTitle("Audio tracks")
+                        .toolbar { Button("Done") { showAudio = false }.disabled(recorder != nil || busy) }
+                        .interactiveDismissDisabled(recorder != nil || busy)
+                        .fileImporter(isPresented: $audioPicker, allowedContentTypes: [.audio]) { result in
+                            switch result {
+                            case .success(let url): Task { await importAudio(url) }
+                            case .failure(let error): status = error.localizedDescription
+                            }
+                        }
+                    }
+                }
                 .sheet(isPresented: $showProjects) {
                     NavigationStack {
                         List {
@@ -144,7 +190,7 @@ struct EditorView: View {
             next.entries[i].project = project
             try ProjectDisk.saveLibrary(next)
             library = next
-            try ProjectDisk.clean(keeping: next.entries.flatMap { $0.project.clips } + undo.flatMap(\.clips) + redo.flatMap(\.clips))
+            try ProjectDisk.clean(keeping: next.entries.flatMap { $0.project.mediaNames } + undo.flatMap(\.mediaNames) + redo.flatMap(\.mediaNames))
             status = "Saved • Preview to play"
         } catch { status = error.localizedDescription }
     }
@@ -249,16 +295,96 @@ struct EditorView: View {
             player.pause(); player.replaceCurrentItem(with: nil)
             library = next; project = value
             undo = []; redo = []; selected = nil; projectName = ""
-            try ProjectDisk.clean(keeping: next.entries.flatMap { $0.project.clips })
+            try ProjectDisk.clean(keeping: next.entries.flatMap { $0.project.mediaNames })
             status = "Project opened"
         } catch { status = error.localizedDescription }
+    }
+    private func editAudio(_ id: UUID, _ action: (inout AudioLayer) -> Void) {
+        change { p in
+            guard var layers = p.audio, let i = layers.firstIndex(where: { $0.id == id }) else { return }
+            action(&layers[i]); p.audio = layers
+        }
+    }
+    private func addAudio(_ layer: AudioLayer) {
+        change { p in var layers = p.audio ?? []; layers.append(layer); p.audio = layers }
+    }
+    @MainActor private func importAudio(_ source: URL) async {
+        busy = true; defer { busy = false }
+        let access = source.startAccessingSecurityScopedResource()
+        defer { if access { source.stopAccessingSecurityScopedResource() } }
+        var copied: URL?
+        do {
+            let target = try ProjectDisk.folder().appendingPathComponent(UUID().uuidString).appendingPathExtension(source.pathExtension.isEmpty ? "m4a" : source.pathExtension)
+            try FileManager.default.copyItem(at: source, to: target)
+            copied = target
+            let asset = AVURLAsset(url: target)
+            guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw EditorError.invalidMedia }
+            let range = try await track.load(.timeRange)
+            guard range.duration.seconds.isFinite, range.duration.seconds > 0 else { throw EditorError.invalidMedia }
+            addAudio(AudioLayer(file: target.lastPathComponent, name: source.lastPathComponent, sourceStart: range.start.seconds, sourceDuration: range.duration.seconds))
+            copied = nil
+        } catch { if let copied { try? FileManager.default.removeItem(at: copied) }; status = error.localizedDescription }
+    }
+    @MainActor private func extractAudio(_ clip: Clip) async {
+        busy = true; defer { busy = false }
+        do {
+            let asset = AVURLAsset(url: try ProjectDisk.folder().appendingPathComponent(clip.file))
+            guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw EditorError.invalidMedia }
+            let available = try await track.load(.timeRange)
+            let range = CMTimeRangeGetIntersection(available, otherRange: CMTimeRange(start: CMTime(seconds: clip.start, preferredTimescale: 600), end: CMTime(seconds: clip.end, preferredTimescale: 600)))
+            guard range.duration.seconds.isFinite, range.duration.seconds > 0 else { throw EditorError.invalidMedia }
+            let offset = project.clips.prefix(while: { $0.id != clip.id }).reduce(0) { $0 + $1.length } + (range.start.seconds - clip.start) / clip.speed
+            let layer = AudioLayer(file: clip.file, name: "Extracted audio", sourceStart: range.start.seconds, sourceDuration: range.duration.seconds, offset: offset, volume: clip.volume ?? 1, fadeIn: clip.fadeIn ?? 0, fadeOut: clip.fadeOut ?? 0, speed: clip.speed)
+            change { p in
+                var layers = p.audio ?? []; layers.append(layer); p.audio = layers
+                if let i = p.clips.firstIndex(where: { $0.id == clip.id }) { p.clips[i].muted = true }
+            }
+            showAudio = true
+        } catch { status = error.localizedDescription }
+    }
+    @MainActor private func toggleRecording() async {
+        if let recorder {
+            recorder.stop()
+            self.recorder = nil
+            try? AVAudioSession.sharedInstance().setActive(false)
+            if let url = recordingURL {
+                recordingURL = nil
+                busy = true; defer { busy = false }
+                do {
+                    let duration = try await AVURLAsset(url: url).load(.duration).seconds
+                    guard duration.isFinite, duration > 0.05 else { throw EditorError.invalidMedia }
+                    addAudio(AudioLayer(file: url.lastPathComponent, name: "Voiceover", sourceDuration: duration))
+                } catch { try? FileManager.default.removeItem(at: url); status = error.localizedDescription }
+            }
+            return
+        }
+        busy = true; defer { busy = false }
+        guard await AVAudioApplication.requestRecordPermission() else { status = "Microphone permission denied"; return }
+        do {
+            player.pause()
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try session.setActive(true)
+            let url = try ProjectDisk.folder().appendingPathComponent(UUID().uuidString + ".m4a")
+            recordingURL = url
+            let r = try AVAudioRecorder(url: url, settings: [AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96000])
+            guard r.record() else { throw EditorError.exportFailed }
+            recorder = r
+            status = "Recording voiceover"
+        } catch {
+            if let url = recordingURL { try? FileManager.default.removeItem(at: url) }
+            recordingURL = nil
+            try? AVAudioSession.sharedInstance().setActive(false)
+            status = error.localizedDescription
+        }
     }
     @MainActor private func preview() async {
         busy = true; defer { busy = false }
         do {
-            let result = try await TimelineEngine.build(project.clips, portrait: project.portrait ?? false)
+            let result = try await TimelineEngine.build(project.clips, portrait: project.portrait ?? false, layers: project.audio ?? [])
             let item = AVPlayerItem(asset: result.composition)
             item.videoComposition = result.video
+            item.audioMix = result.audio
             player.replaceCurrentItem(with: item)
             player.play()
             status = "Preview"

@@ -15,11 +15,29 @@ struct Clip: Codable, Identifiable, Equatable {
     var panX: Double? = nil
     var panY: Double? = nil
     var still: Bool? = nil
+    var volume: Double? = nil
+    var fadeIn: Double? = nil
+    var fadeOut: Double? = nil
     var length: Double { (end - start) / speed }
+}
+struct AudioLayer: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var file: String
+    var name: String
+    var sourceStart: Double = 0
+    var sourceDuration: Double
+    var offset: Double = 0
+    var volume: Double = 1
+    var muted: Bool = false
+    var fadeIn: Double = 0
+    var fadeOut: Double = 0
+    var speed: Double = 1
 }
 struct EditingProject: Codable, Equatable {
     var clips: [Clip] = []
     var portrait: Bool? = nil
+    var audio: [AudioLayer]? = nil
+    var mediaNames: [String] { clips.map(\.file) + (audio ?? []).map(\.file) }
 }
 struct NamedProject: Codable, Identifiable {
     var id = UUID()
@@ -57,9 +75,9 @@ enum ProjectDisk {
     static func save(_ project: EditingProject) throws {
         try JSONEncoder().encode(project).write(to: folder().appendingPathComponent("project.json"), options: .atomic)
     }
-    static func clean(keeping clips: [Clip]) throws {
+    static func clean(keeping namesToKeep: [String]) throws {
         let root = try folder()
-        let names = Set(clips.map(\.file))
+        let names = Set(namesToKeep)
         for url in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) where url.lastPathComponent != "project.json" && !names.contains(url.lastPathComponent) {
             if UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil { try FileManager.default.removeItem(at: url) }
         }

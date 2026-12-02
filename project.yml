@@ -13,4 +13,5 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Save edited videos to Photos.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Record voiceovers for your videos.
         SWIFT_VERSION: "5.0"

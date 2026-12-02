@@ -1,2 +1,2 @@
 # iOS Video Editor
-Native milestone 0.0 prototype. See INSTALL.md. Physical testing pending.
+Milestone 0.1 experimental multi-clip editor. See INSTALL.md. Build and device validation pending. Single saved project, landscape canvas, midpoint split, drag reorder list, persistent imported media, undo/redo per session. Photo import and advanced editing pending.
